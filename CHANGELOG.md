@@ -12,6 +12,8 @@ The minor version will be incremented upon a breaking change and the patch versi
 
 ### Fixes
 
+- richat: fix channel lagged for pubsub and gRPC/richat subscribe
+
 ### Features
 
 ### Breaking

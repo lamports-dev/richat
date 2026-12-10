@@ -256,7 +256,7 @@ impl GrpcServer {
         shutdown: CancellationToken,
     ) -> anyhow::Result<()> {
         let receiver = messages.to_receiver();
-        let mut head = messages.get_current_tail(CommitmentLevel::Processed) + 1;
+        let mut head = messages.get_next_position(CommitmentLevel::Processed);
 
         const COUNTER_LIMIT: i32 = 10_000;
         let mut counter = 0;
