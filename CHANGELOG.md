@@ -12,7 +12,7 @@ The minor version will be incremented upon a breaking change and the patch versi
 
 ### Fixes
 
-- richat: fix channel lagged for pubsub and gRPC/richat subscribe
+- richat: fix channel lagged for pubsub and gRPC/richat subscribe ([#217](https://github.com/lamports-dev/richat/pull/217))
 
 ### Features
 
