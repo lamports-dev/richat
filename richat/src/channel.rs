@@ -391,8 +391,9 @@ impl Messages {
         }
     }
 
-    pub fn get_current_tail(&self, commitment: CommitmentLevel) -> u64 {
-        self.get_shared(commitment).tail.load(Ordering::Relaxed)
+    /// Position of the next message. A live reader starts here.
+    pub fn get_next_position(&self, commitment: CommitmentLevel) -> u64 {
+        self.get_shared(commitment).tail.load(Ordering::Relaxed) + 1
     }
 
     pub fn get_current_tail_with_replay(
@@ -425,7 +426,7 @@ impl Messages {
                 Err("replay `from_slot` available only for `processed` commitment".to_owned())
             }
         } else {
-            let index = self.get_shared(commitment).tail.load(Ordering::Relaxed);
+            let index = self.get_next_position(commitment);
             Ok(IndexLocation::Memory(index))
         }
     }
@@ -485,7 +486,7 @@ impl Subscribe for Messages {
                 }
             }
         } else {
-            self.shared_processed.tail.load(Ordering::Relaxed)
+            self.get_next_position(CommitmentLevel::Processed)
         };
 
         let filter = filter.unwrap_or_default();
@@ -1312,9 +1313,98 @@ impl ReplayInfo {
 #[cfg(test)]
 mod tests {
     use {
-        super::{optional_slot_gauge_value, update_storage_slot_metrics},
+        super::{
+            CommitmentLevel, IndexLocation, Messages, ParsedMessage, Sender, Subscribe,
+            optional_slot_gauge_value, update_storage_slot_metrics,
+        },
+        crate::config::ConfigChannelInner,
+        futures::{FutureExt, StreamExt},
+        prost_types::Timestamp,
+        richat_filter::message::{Message, MessageParserEncoding, MessageSlot},
+        richat_proto::geyser::SlotStatus,
         std::collections::BTreeMap,
+        tokio_util::sync::CancellationToken,
     };
+
+    fn new_test_channel() -> (Messages, Sender) {
+        let config = ConfigChannelInner {
+            max_messages: 4,
+            max_bytes: usize::MAX,
+            storage: None,
+        };
+        let (mut messages, _threads) = Messages::new(
+            MessageParserEncoding::Prost,
+            config,
+            true,
+            true,
+            true,
+            CancellationToken::new(),
+        )
+        .expect("messages");
+        let (sender, _replay) = messages.to_sender(1).expect("sender");
+        (messages, sender)
+    }
+
+    fn slot_message(slot: u64) -> Message {
+        Message::Slot(MessageSlot::Prost {
+            slot,
+            parent: None,
+            status: SlotStatus::SlotCreatedBank,
+            dead_error: None,
+            created_at: Timestamp::default(),
+            size: 0,
+        })
+    }
+
+    fn memory_head(messages: &Messages) -> u64 {
+        match messages.get_current_tail_with_replay(CommitmentLevel::Processed, None) {
+            Ok(IndexLocation::Memory(head)) => head,
+            _ => panic!("expected a memory index"),
+        }
+    }
+
+    #[test]
+    fn live_readers_on_new_channel_read_first_message() {
+        let (messages, mut sender) = new_test_channel();
+        let receiver = messages.to_receiver();
+        let head = memory_head(&messages);
+        let mut stream = messages.subscribe(None, None).expect("subscribe");
+        assert!(stream.next().now_or_never().is_none(), "stream must wait");
+
+        sender.push(false, "test", slot_message(1));
+        assert!(matches!(stream.next().now_or_never(), Some(Some(Ok(_)))));
+
+        // `try_recv` reads a position only after a later push.
+        sender.push(false, "test", slot_message(2));
+        let message = receiver
+            .try_recv(CommitmentLevel::Processed, head)
+            .expect("reader must not lag")
+            .expect("message 1 must be readable");
+        assert!(matches!(message, ParsedMessage::Slot(msg) if msg.slot() == 1));
+    }
+
+    #[test]
+    fn live_readers_on_warm_channel_skip_old_message() {
+        let (messages, mut sender) = new_test_channel();
+        sender.push(false, "test", slot_message(1));
+        let receiver = messages.to_receiver();
+        let head = memory_head(&messages);
+        let mut stream = messages.subscribe(None, None).expect("subscribe");
+        assert!(
+            stream.next().now_or_never().is_none(),
+            "stream must skip message 1"
+        );
+
+        sender.push(false, "test", slot_message(2));
+        assert!(matches!(stream.next().now_or_never(), Some(Some(Ok(_)))));
+
+        sender.push(false, "test", slot_message(3));
+        let message = receiver
+            .try_recv(CommitmentLevel::Processed, head)
+            .expect("reader must not lag")
+            .expect("message 2 must be readable");
+        assert!(matches!(message, ParsedMessage::Slot(msg) if msg.slot() == 2));
+    }
 
     #[test]
     fn storage_slot_metrics_report_empty_as_negative_one() {
