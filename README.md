@@ -172,6 +172,7 @@ At one moment of time we can support more than one agave version (like v2.0 and 
 
 - `Allnodes` — https://www.allnodes.com/
 - `Blockdaemon` - https://blockdaemon.com/
+- `Carbium` - https://carbium.sh/
 - `Chainstack` — https://chainstack.com/
 - `Corvus Labs` — https://corvus-labs.io/
 - `ERPC` — https://erpc.global/en/
